@@ -83,12 +83,17 @@ class CapturePanel(QWidget):
         height_layout.addWidget(self.height2_input)
         height_layout.addWidget(self.chk_analyze_follow)
 
-        # --- Weight Input ---
+        # --- Weight & Shoe Size Input ---
         wait_layout = QHBoxLayout()
         wait_layout.addWidget(QLabel("Subject Weight (kg):"))
         self.weight_input = QLineEdit("70")
         self.weight_input.setFixedWidth(60)
         wait_layout.addWidget(self.weight_input)
+        wait_layout.addSpacing(20)
+        wait_layout.addWidget(QLabel("Shoe Size (US):"))
+        self.shoe_size_input = QLineEdit("9")
+        self.shoe_size_input.setFixedWidth(60)
+        wait_layout.addWidget(self.shoe_size_input)
         wait_layout.addStretch()
 
         # --- Buttons ---
@@ -291,6 +296,34 @@ class CapturePanel(QWidget):
                 "cop_right_foot.csv"
             ], check=True)
 
+            # --- STEP 5.5: Run GRF Analysis (Octave) ---
+            self.status_label.setText("Step 5.5/8: Computing Ground Reaction Forces (Octave)...")
+            QApplication.processEvents()
+
+            try:
+                # Choose script based on checkbox
+                if self.chk_analyze_lead.isChecked():
+                    octave_script = "LeadGRF"
+                else:
+                    octave_script = "FollowGRF"
+
+                # Run Octave
+                result = subprocess.run(
+                    ["octave-cli", "--silent", "--eval", f"{octave_script}"],
+                    capture_output=True,
+                    text=True
+                )
+
+                print("\n[GRF OUTPUT FROM OCTAVE]")
+                print(result.stdout)
+
+                # Save output for UI display
+                with open("grf_results.txt", "w") as f:
+                    f.write(result.stdout)
+
+            except Exception as e:
+                print(f"[!] GRF Octave step failed: {e}")
+
             # --- STEP 6: Visuals (Foot) — runs after COP CSVs are ready ---
             self.status_label.setText("Step 6/8: Generating Foot Visuals...")
             QApplication.processEvents()
@@ -315,17 +348,10 @@ class CapturePanel(QWidget):
                 lead_idx
             ], check=True)
 
-            # --- STEP 8: COM Trajectory Plots ---
-            self.status_label.setText("Step 8/8: Plotting COM Trajectories (COMPloting.py)...")
-            QApplication.processEvents()
-            subprocess.run([self.venv_py, "COMPloting.py"], check=True)
-
             # --- Resolve result graph paths ---
             graph_force  = ""
             graph_single = ""
             graph_vl     = ""
-            graph_com_xz = ""
-            graph_com_yz = ""
 
             force_plot = "force_plot_connection.png"
             if os.path.exists(force_plot):
@@ -334,11 +360,6 @@ class CapturePanel(QWidget):
             vl_plot = "force_plot_vertical_lateral.png"
             if os.path.exists(vl_plot):
                 graph_vl = os.path.abspath(vl_plot)
-
-            if os.path.exists("com_plot_xz.png"):
-                graph_com_xz = os.path.abspath("com_plot_xz.png")
-            if os.path.exists("com_plot_yz.png"):
-                graph_com_yz = os.path.abspath("com_plot_yz.png")
 
             if os.path.exists("synced_ports.txt"):
                 with open("synced_ports.txt", "r") as f:
@@ -368,12 +389,10 @@ class CapturePanel(QWidget):
                 os.path.abspath("right_foot_vis.mp4"),
                 graph_vl
             )
-            # Push images to page 2 (force detail) and page 3 (COM)
+            # Push images to page 2 (force detail)
             app_window = self.window()
             if hasattr(app_window, 'page_force_detail'):
                 app_window.page_force_detail.load_image(graph_vl)
-            if hasattr(app_window, 'page_com'):
-                app_window.page_com.load_images(graph_com_xz, graph_com_yz)
             self.switch_callback()
 
         except Exception as e:
@@ -385,10 +404,9 @@ class CapturePanel(QWidget):
 
 
 class ResultsPanel(QWidget):
-    def __init__(self, switch_callback, detail_callback, com_callback):
+    def __init__(self, switch_callback, detail_callback):
         super().__init__()
         self.detail_callback = detail_callback
-        self.com_callback = com_callback
         layout = QVBoxLayout()
         content_layout = QHBoxLayout()
 
@@ -456,6 +474,19 @@ class ResultsPanel(QWidget):
         right_col.addLayout(feet_layout)
         right_col.addStretch()
 
+        # --- GRF TEXT DISPLAY ---
+        self.grf_label = QLabel("Waiting for GRF results...")
+        self.grf_label.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.grf_label.setStyleSheet("""
+            border: 1px solid #bdc3c7;
+            padding: 10px;
+            font-family: Consolas, monospace;
+        """)
+        self.grf_label.setMinimumHeight(120)
+
+        right_col.addWidget(QLabel("<b>Ground Reaction Forces (GRF)</b>"))
+        right_col.addWidget(self.grf_label)
+
         content_layout.addLayout(left_col, 1)
         content_layout.addLayout(right_col, 1)
 
@@ -466,14 +497,9 @@ class ResultsPanel(QWidget):
         self.btn_force_detail.setStyleSheet("background-color: #8e44ad; color: white; font-weight: bold;")
         self.btn_force_detail.clicked.connect(self.detail_callback)
 
-        self.btn_com = QPushButton("View COM Trajectories →")
-        self.btn_com.setStyleSheet("background-color: #16a085; color: white; font-weight: bold;")
-        self.btn_com.clicked.connect(self.com_callback)
-
         nav_layout = QHBoxLayout()
         nav_layout.addWidget(self.btn_back)
         nav_layout.addWidget(self.btn_force_detail)
-        nav_layout.addWidget(self.btn_com)
 
         layout.addLayout(content_layout)
         layout.addLayout(nav_layout)
@@ -554,6 +580,18 @@ class ResultsPanel(QWidget):
         # We store it so DanceMocapApp can retrieve it after construction.
         self._vl_img = vl_img
 
+        # --- Load GRF results ---
+        grf_file = "grf_results.txt"
+        if os.path.exists(grf_file):
+            try:
+                with open(grf_file, "r") as f:
+                    text = f.read()
+                self.grf_label.setText(text)
+            except Exception:
+                self.grf_label.setText("Error reading GRF results.")
+        else:
+            self.grf_label.setText("No GRF results found.")
+
     def _on_main_media_ready(self, status):
         from PySide6.QtMultimedia import QMediaPlayer as _QMP
         if status == _QMP.MediaStatus.BufferedMedia:
@@ -563,58 +601,6 @@ class ResultsPanel(QWidget):
                 duration = self.media_player.duration()
                 self.position_slider.setRange(self._sync_offset_ms, duration)
             self.media_player.mediaStatusChanged.disconnect(self._on_main_media_ready)
-
-
-class COMPanel(QWidget):
-    """Page 3 — COM trajectory plots (XZ top-down, YZ side view)."""
-    def __init__(self, switch_callback):
-        super().__init__()
-        layout = QVBoxLayout()
-
-        title = QLabel("<b>Centre of Mass Trajectories</b>")
-        title.setStyleSheet("font-size: 18px; color: #2c3e50; margin-bottom: 8px;")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(title)
-
-        plots_layout = QHBoxLayout()
-
-        xz_box = QVBoxLayout()
-        xz_box.addWidget(QLabel("<b>Top-Down View (X vs Z)</b>"))
-        self.xz_label = QLabel("Waiting for XZ plot...")
-        self.xz_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.xz_label.setStyleSheet("border: 1px solid #bdc3c7;")
-        self.xz_label.setMinimumHeight(350)
-        xz_box.addWidget(self.xz_label)
-
-        yz_box = QVBoxLayout()
-        yz_box.addWidget(QLabel("<b>Side View (Y vs Z)</b>"))
-        self.yz_label = QLabel("Waiting for YZ plot...")
-        self.yz_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.yz_label.setStyleSheet("border: 1px solid #bdc3c7;")
-        self.yz_label.setMinimumHeight(350)
-        yz_box.addWidget(self.yz_label)
-
-        plots_layout.addLayout(xz_box)
-        plots_layout.addLayout(yz_box)
-        layout.addLayout(plots_layout, stretch=1)
-
-        self.btn_back = QPushButton("← Back to Results")
-        self.btn_back.clicked.connect(switch_callback)
-        layout.addWidget(self.btn_back)
-
-        self.setLayout(layout)
-
-    def load_images(self, xz_path, yz_path):
-        for path, label in [(xz_path, self.xz_label), (yz_path, self.yz_label)]:
-            if path and os.path.exists(path):
-                pix = QPixmap(path)
-                label.setPixmap(pix.scaled(
-                    label.size(),
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation
-                ))
-            else:
-                label.setText("No plot found")
 
 
 class ForceDetailPanel(QWidget):
@@ -665,18 +651,15 @@ class DanceMocapApp(QMainWindow):
         self.setCentralWidget(self.stack)
 
         self.page_force_detail = ForceDetailPanel(lambda: self.stack.setCurrentIndex(1))
-        self.page_com = COMPanel(lambda: self.stack.setCurrentIndex(1))
         self.page_results = ResultsPanel(
             lambda: self.stack.setCurrentIndex(0),
-            lambda: self.stack.setCurrentIndex(2),
-            lambda: self.stack.setCurrentIndex(3)
+            lambda: self.stack.setCurrentIndex(2)
         )
         self.page_capture = CapturePanel(lambda: self.stack.setCurrentIndex(1), self.page_results)
 
         self.stack.addWidget(self.page_capture)       # index 0
         self.stack.addWidget(self.page_results)       # index 1
         self.stack.addWidget(self.page_force_detail)  # index 2
-        self.stack.addWidget(self.page_com)           # index 3
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
